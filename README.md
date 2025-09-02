@@ -2,8 +2,6 @@
 
 See ["Large-Scale Combinatorial Optimization Solvers via Conditional Diffusion Models on Hypergraphs"](link) for the paper associated with this codebase.
 
-![Alt text](HCDM_Framework.png?raw=true "HCDM Framework")
-
 ## Setup
 
 ```bash
