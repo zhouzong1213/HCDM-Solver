@@ -54,6 +54,13 @@ class HYPERModel(COMetaModel):
 
     unique_t = np.random.choice(np.arange(1, self.diffusion.T + 1), size=5, replace=False)
     loss = 0
+    hyperedges = graph_data.hyperedge_index.to(device=device, dtype=torch.long)
+    hyperedges = hyperedges[(hyperedges >= 0).any(dim=1)]
+    if hyperedges.size(0) == 0:
+        raise ValueError("The objective-based loss requires at least one hyperedge.")
+
+    valid = hyperedges >= 0
+    edge_nodes = hyperedges.masked_fill(~valid, 0)
     for t in unique_t:
       t = torch.tensor(t).long()
       t = t.unsqueeze(0)
@@ -78,25 +85,48 @@ class HYPERModel(COMetaModel):
 
       loss0 = F.mse_loss(epsilon_pred, epsilon.float())
 
-      predict_labels = self.diffusion.predict_x0(xtt, epsilon_predd, atbar)
-      predict_labels = predict_labels.reshape(-1)
-      predict_labels = predict_labels.detach().cpu().numpy()
+      # predict_labels = self.diffusion.predict_x0(xtt, epsilon_predd, atbar)
+      # predict_labels = predict_labels.reshape(-1)
+      # predict_labels = predict_labels.detach().cpu().numpy()
 
-      hyperedge_index = graph_data.hyperedge_index
-      hyperedge_index = hyperedge_index.to(node_labels.device)
-      hyperedge_index_np = hyperedge_index.cpu().numpy()
-      filtered_edges = []
-      for edge in hyperedge_index_np:
-        filtered_edge = edge[edge != -1]
-        if len(filtered_edge) > 0:
-          filtered_edges.append(filtered_edge)
-      solver = SASolver(t=self.args.t, N_realize=self.args.N_realize, Niter_h=self.args.Niter_h,
-                        hyper=self.args.hyper, pro_mode=self.args.pro_mode, K=self.args.K, inc=self.args.inc,
-                        storage_path=self.args.storage_path, test_sample=self.args.test_sample)
-      loss2 = solver.solve_train(predict_labels, filtered_edges, target_solution)
-      loss22 = torch.tensor(loss2, dtype=torch.float)
-      loss22 = 0.01 * loss22
-      loss = loss + loss0 + loss22
+      # hyperedge_index = graph_data.hyperedge_index
+      # hyperedge_index = hyperedge_index.to(node_labels.device)
+      # hyperedge_index_np = hyperedge_index.cpu().numpy()
+      # filtered_edges = []
+      # for edge in hyperedge_index_np:
+      #   filtered_edge = edge[edge != -1]
+      #   if len(filtered_edge) > 0:
+      #     filtered_edges.append(filtered_edge)
+      # solver = SASolver(t=self.args.t, N_realize=self.args.N_realize, Niter_h=self.args.Niter_h,
+      #                   hyper=self.args.hyper, pro_mode=self.args.pro_mode, K=self.args.K, inc=self.args.inc,
+      #                   storage_path=self.args.storage_path, test_sample=self.args.test_sample)
+      # loss2 = solver.solve_train(predict_labels, filtered_edges, target_solution)
+      # loss22 = torch.tensor(loss2, dtype=torch.float)
+      # loss22 = 0.01 * loss22
+      # loss = loss + loss0 + loss22
+
+      z0_hat = self.diffusion.predict_x0(xtt, epsilon_predd, atbar)
+      z0_hat = z0_hat.reshape(-1).float()
+      p = z0_hat.sigmoid()
+      edge_p = p[edge_nodes]
+      mode = self.args.pro_mode
+      
+      if mode == "hyper_maxcut":                         # Eq. (6a)
+          all_one = edge_p.masked_fill(~valid, 1.0).prod(dim=1)
+          edge_q = (-z0_hat).sigmoid()[edge_nodes]
+          all_zero = edge_q.masked_fill(~valid, 1.0).prod(dim=1)
+          loss2 = (all_one + all_zero).mean()
+      elif mode == "normal_hyper_mis":                    # Eq. (6b)
+          all_one = edge_p.masked_fill(~valid, 1.0).prod(dim=1)
+          loss2 = -p.mean() + all_one.mean()
+      elif mode == "strong_hyper_mis":                    # Eq. (6c)
+          selected = edge_p.masked_fill(~valid, 0.0)
+          ordered_pairs = selected.sum(dim=1).square() - selected.square().sum(dim=1)
+          loss2 = -p.mean() + ordered_pairs.mean()
+      else:
+          raise ValueError(f"Unsupported objective mode: {mode}")
+      
+      loss = loss + loss0 + 0.01 * loss2
 
     self.log("train/loss", loss)
     return loss
